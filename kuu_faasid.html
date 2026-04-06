@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="et">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kuu faasid</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: #0b1020;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    h1 {
+      margin: 16px 0 0;
+      font-size: 22px;
+      text-align: center;
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    button {
+      padding: 8px 12px;
+      border: 0;
+      border-radius: 8px;
+      cursor: pointer;
+      background: #24304f;
+      color: white;
+    }
+    button:hover { background: #31406a; }
+    #label, #degrees {
+      font-weight: bold;
+      min-width: 160px;
+      text-align: center;
+    }
+    canvas {
+      background: radial-gradient(circle at center, #111933, #070b16);
+      border: 1px solid #2c3558;
+      border-radius: 12px;
+      max-width: 100%;
+      height: auto;
+    }
+    .hint {
+      opacity: 0.8;
+      font-size: 14px;
+      margin-bottom: 16px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <h1>Päike, Maa, Kuu ja kuu faasid</h1>
+  <div class="controls">
+    <button id="prev">◀ Pööra vasakule</button>
+    <div id="label"></div>
+    <div id="degrees"></div>
+    <button id="next">Pööra paremale ▶</button>
+  </div>
+  <canvas id="c" width="960" height="620"></canvas>
+  <div class="hint">Hoia vasakut või paremat nooleklahvi all, et liigutada Kuud ühe kraadi kaupa ja jälgida, kuidas faasi kuju sujuvalt muutub.</div>
+
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const label = document.getElementById('label');
+    const degreesLabel = document.getElementById('degrees');
+
+    const TAU = Math.PI * 2;
+    const DEG = Math.PI / 180;
+
+    const sun = { orbitX: 170, orbitY: 260, r: 48 };
+    const earthOrbit = { x: 170, y: 260, r: 330 };
+    const moonOrbitRadius = 110;
+
+    let moonAngle = 0;
+    let earthYearAngle = 0;
+    let heldDirection = 0;
+    let holdTimer = null;
+
+    function normalizeAngle(a) {
+      a %= TAU;
+      return a < 0 ? a + TAU : a;
+    }
+
+    function toDegrees(a) {
+      return Math.round(normalizeAngle(a) / DEG) % 360;
+    }
+
+    function phaseNameFromAngle(a) {
+      const d = toDegrees(a);
+      if (d < 23 || d >= 338) return 'Noorkuu';
+      if (d < 68) return 'Kasvav sirp';
+      if (d < 113) return 'Esimene veerand';
+      if (d < 158) return 'Kasvav kumer';
+      if (d < 203) return 'Täiskuu';
+      if (d < 248) return 'Kahanev kumer';
+      if (d < 293) return 'Viimane veerand';
+      return 'Kahanev sirp';
+    }
+
+    function drawBody(x, y, r, color) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    function drawOrbit(cx, cy, r) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    function drawMoonDisc(x, y, r, litFraction, waxing) {
+      ctx.save();
+      ctx.translate(x, y);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.fillStyle = '#1e1f26';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.clip();
+
+      ctx.fillStyle = '#f3eed2';
+      const ellipseWidth = Math.max(0.0001, Math.abs(2 * litFraction - 1) * r);
+
+      if (litFraction >= 0.5) {
+        ctx.fillRect(-r, -r, 2 * r, 2 * r);
+        ctx.fillStyle = '#1e1f26';
+        if (waxing) ctx.fillRect(-r, -r, r, 2 * r);
+        else ctx.fillRect(0, -r, r, 2 * r);
+        ctx.fillStyle = '#f3eed2';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, ellipseWidth, r, 0, 0, TAU);
+        ctx.fill();
+      } else {
+        if (waxing) ctx.fillRect(0, -r, r, 2 * r);
+        else ctx.fillRect(-r, -r, r, 2 * r);
+        ctx.globalCompositeOperation = 'destination-in';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, ellipseWidth, r, 0, 0, TAU);
+        ctx.fill();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.strokeStyle = '#bfc3ce';
+      ctx.stroke();
+    }
+
+    function getScene() {
+      const earth = {
+        x: earthOrbit.x + Math.cos(earthYearAngle) * earthOrbit.r,
+        y: earthOrbit.y + Math.sin(earthYearAngle) * earthOrbit.r,
+        r: 32
+      };
+
+      const moon = {
+        x: earth.x + Math.cos(moonAngle) * moonOrbitRadius,
+        y: earth.y + Math.sin(moonAngle) * moonOrbitRadius,
+        r: 16
+      };
+
+      const sunToMoonAngle = Math.atan2(moon.y - sun.orbitY, moon.x - sun.orbitX);
+      const earthToMoonAngle = Math.atan2(moon.y - earth.y, moon.x - earth.x);
+      const phaseAngle = normalizeAngle(earthToMoonAngle - Math.atan2(sun.orbitY - earth.y, sun.orbitX - earth.x));
+      const litFraction = (1 - Math.cos(phaseAngle)) / 2;
+      const waxing = Math.sin(phaseAngle) > 0;
+
+      return { earth, moon, sunToMoonAngle, earthToMoonAngle, phaseAngle, litFraction, waxing };
+    }
+
+    function drawObserverViews(scene) {
+      const { litFraction, waxing } = scene;
+      const spots = [
+        { name: 'Hommiku pool', x: scene.earth.x - 18, y: scene.earth.y },
+        { name: 'Keskpäeva pool', x: scene.earth.x, y: scene.earth.y - 18 },
+        { name: 'Õhtu pool', x: scene.earth.x + 18, y: scene.earth.y },
+        { name: 'Kesköö pool', x: scene.earth.x, y: scene.earth.y + 18 }
+      ];
+
+      ctx.fillStyle = '#9ec7ff';
+      spots.forEach(s => {
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 3, 0, TAU);
+        ctx.fill();
+      });
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '14px Arial';
+      ctx.fillText('Erinevatest kohtadest Maal on faas sama, kuid selle asukoht taevas muutub', 170, 430);
+
+      const startX = 170;
+      const y = 520;
+      const spacing = 190;
+      spots.forEach((s, i) => {
+        const x = startX + i * spacing;
+        ctx.fillStyle = '#cdd7ff';
+        ctx.fillText(s.name, x - 40, y - 55);
+        drawMoonDisc(x, y, 24, litFraction, waxing);
+      });
+    }
+
+    function render() {
+      const scene = getScene();
+      const currentDegrees = toDegrees(scene.phaseAngle);
+      label.textContent = phaseNameFromAngle(scene.phaseAngle);
+      degreesLabel.textContent = `Faasinurk: ${currentDegrees}°`;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '16px Arial';
+      ctx.fillText('Orbiitide pealtvaade', 400, 40);
+
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * TAU;
+        ctx.beginPath();
+        ctx.moveTo(sun.orbitX + Math.cos(a) * 58, sun.orbitY + Math.sin(a) * 58);
+        ctx.lineTo(sun.orbitX + Math.cos(a) * 78, sun.orbitY + Math.sin(a) * 78);
+        ctx.strokeStyle = '#ffcf55';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      drawOrbit(earthOrbit.x, earthOrbit.y, earthOrbit.r);
+      drawOrbit(scene.earth.x, scene.earth.y, moonOrbitRadius);
+
+      ctx.strokeStyle = 'rgba(255,255,180,0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sun.orbitX + 60, sun.orbitY);
+      ctx.lineTo(840, sun.orbitY);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,180,0.8)';
+      ctx.fillText('Päikesevalgus →', 700, sun.orbitY - 10);
+
+      drawBody(sun.orbitX, sun.orbitY, sun.r, '#ffcc44');
+      drawBody(scene.earth.x, scene.earth.y, scene.earth.r, '#3c82ff');
+      drawBody(scene.moon.x, scene.moon.y, scene.moon.r, '#bbb');
+
+      ctx.fillStyle = '#fff';
+      ctx.fillText('Päike', sun.orbitX - 14, sun.orbitY + 78);
+      ctx.fillText('Maa', scene.earth.x - 18, scene.earth.y + 54);
+      ctx.fillText('Kuu', scene.moon.x - 18, scene.moon.y + 34);
+
+      ctx.fillText('Kuu faas Maa pealt vaadates', 720, 150);
+      drawMoonDisc(800, 230, 56, scene.litFraction, scene.waxing);
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+      ctx.beginPath();
+      ctx.moveTo(scene.earth.x + 40, scene.earth.y);
+      ctx.lineTo(744, 230);
+      ctx.stroke();
+
+      ctx.fillStyle = '#b9c7f7';
+      ctx.fillText(`Kuu ümber Maa: ${toDegrees(moonAngle)}°`, 680, 285);
+      ctx.fillText(`Maa ümber Päikese: ${toDegrees(earthYearAngle)}°`, 680, 307);
+      ctx.fillText(`Valgustatud: ${Math.round(scene.litFraction * 100)}%`, 680, 329);
+
+      drawObserverViews(scene);
+    }
+
+    function step(dir) {
+      moonAngle = normalizeAngle(moonAngle + dir * DEG);
+      earthYearAngle = normalizeAngle(earthYearAngle + dir * DEG / 12);
+      render();
+    }
+
+    function startHolding(dir) {
+      heldDirection = dir;
+      if (holdTimer) return;
+      step(dir);
+      holdTimer = setInterval(() => step(heldDirection), 16);
+    }
+
+    function stopHolding() {
+      heldDirection = 0;
+      clearInterval(holdTimer);
+      holdTimer = null;
+    }
+
+    const prevButton = document.getElementById('prev');
+    const nextButton = document.getElementById('next');
+
+    prevButton.addEventListener('mousedown', () => startHolding(-1));
+    nextButton.addEventListener('mousedown', () => startHolding(1));
+    prevButton.addEventListener('mouseup', stopHolding);
+    nextButton.addEventListener('mouseup', stopHolding);
+    prevButton.addEventListener('mouseleave', stopHolding);
+    nextButton.addEventListener('mouseleave', stopHolding);
+    document.addEventListener('mouseup', stopHolding);
+
+    prevButton.addEventListener('touchstart', e => { e.preventDefault(); startHolding(-1); }, { passive: false });
+    nextButton.addEventListener('touchstart', e => { e.preventDefault(); startHolding(1); }, { passive: false });
+    document.addEventListener('touchend', stopHolding);
+
+    const heldKeys = new Set();
+    window.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.preventDefault();
+      if (heldKeys.has(e.key)) return;
+      heldKeys.add(e.key);
+      if (e.key === 'ArrowLeft') startHolding(-1);
+      if (e.key === 'ArrowRight') startHolding(1);
+    });
+
+    window.addEventListener('keyup', e => {
+      heldKeys.delete(e.key);
+      if (!heldKeys.has('ArrowLeft') && !heldKeys.has('ArrowRight')) stopHolding();
+      else if (heldKeys.has('ArrowLeft')) heldDirection = -1;
+      else if (heldKeys.has('ArrowRight')) heldDirection = 1;
+    });
+
+    render();
+  </script>
+</body>
+</html>
